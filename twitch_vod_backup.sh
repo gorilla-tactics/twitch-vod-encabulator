@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # twitch_vod_backup.sh
 # Script to download Twitch VODs using yt-dlp
 # Dependencies: yt-dlp, jq, curl
@@ -16,10 +17,10 @@ FILTER_CATEGORY=""
 FILTER_TYPE=""
 DRY_RUN=false
 
-# Help text
-if [[ "$1" == "--help" ]]; then
+show_help() {
   echo "Usage: ./twitch_vod_backup.sh [OPTIONS]"
-  echo "\nOptions:"
+  echo ""
+  echo "Options:"
   echo "  --id VOD_ID           Filter by specific VOD ID"
   echo "  --url URL             Filter by specific VOD URL"
   echo "  --date YYYY-MM-DD     Filter by upload date"
@@ -28,16 +29,21 @@ if [[ "$1" == "--help" ]]; then
   echo "  --dry-run             Simulate downloads without saving files"
   echo "  --help                Show this help message"
   exit 0
-fi
+}
 
 # Parse CLI args
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --help) show_help ;;
     --id) FILTER_ID="$2"; shift ;;
     --url) FILTER_URL="$2"; shift ;;
     --date) FILTER_DATE="$2"; shift ;;
     --category) FILTER_CATEGORY="$2"; shift ;;
-    --type) FILTER_TYPE="$2"; shift ;;
+    --type)
+      if [[ "$2" != "archive" && "$2" != "highlight" && "$2" != "upload" ]]; then
+        echo "❌ Invalid type: $2 (must be archive, highlight, or upload)" >&2; exit 1
+      fi
+      FILTER_TYPE="$2"; shift ;;
     --dry-run) DRY_RUN=true ;;
     *) echo "❌ Unknown option: $1" >&2; exit 1 ;;
   esac
@@ -55,12 +61,14 @@ for tool in "${REQUIRED_TOOLS[@]}"; do
 done
 
 echo "🔍 Checking for .env file..."
-if [ -f .env ]; then
-  source .env
-else
+if [ ! -f .env ]; then
   echo "❌ Missing .env file. Aborting."
   exit 1
 fi
+while IFS='=' read -r key value; do
+  [[ -z "$key" || "$key" == \#* ]] && continue
+  export "$key=$value"
+done < .env
 
 echo "🔍 Validating OAuth token..."
 validate_token() {
@@ -96,12 +104,16 @@ validate_env_var() {
     echo "❌ $var_name is set to the default value in .env.template. Please update it."
     exit 1
   else
-    echo "✅ $var_name is set to $actual_value."
+    if [[ "$var_name" == "OAUTH_TOKEN" || "$var_name" == "CLIENT_ID" ]]; then
+      echo "✅ $var_name is set (value hidden)."
+    else
+      echo "✅ $var_name is set to $actual_value."
+    fi
   fi
 }
-validate_env_var "CLIENT_ID" "your_client_id_here"
-validate_env_var "OAUTH_TOKEN" "your_oauth_token_here"
-validate_env_var "USER_LOGIN" "your_username_here"
+validate_env_var "CLIENT_ID" "your_twitch_client_id"
+validate_env_var "OAUTH_TOKEN" "your_oauth_token"
+validate_env_var "USER_LOGIN" "your_twitch_username"
 
 echo "🔍 Validating cookies file..."
 if [ -z "$COOKIES_FILE" ]; then
@@ -137,19 +149,30 @@ fi
 echo "" > ./config/vod_urls.txt
 all_vods="[]"
 for video_type in archive highlight upload; do
-  [[ -n "$FILTER_TYPE" && "$video_type" != "$FILTER_TYPE" ]] && continue
+  [[ -n "$FILTER_TYPE" && "$video_type" != "$FILTER_TYPE" ]] && continue || true
   echo "📦 Fetching $video_type videos..."
-  response=$(curl -s -H "Client-ID: $CLIENT_ID" \
-                  -H "Authorization: Bearer $OAUTH_TOKEN" \
-                  "https://api.twitch.tv/helix/videos?user_id=$USER_ID&type=$video_type&first=100")
+  cursor=""
+  type_count=0
+  while true; do
+    api_url="https://api.twitch.tv/helix/videos?user_id=$USER_ID&type=$video_type&first=100"
+    [[ -n "$cursor" ]] && api_url="${api_url}&after=$cursor" || true
 
-  vod_data=$(echo "$response" | jq -c --arg type "$video_type" '[.data[] | . + {video_type: $type}]')
-  all_vods=$(jq -s 'add' <(echo "$all_vods") <(echo "$vod_data"))
-  echo "$vod_data" | jq -r '.[].url' >> ./config/vod_urls.txt
-  echo "✅ Appended $video_type VODs to vod_urls.txt"
-  count=$(echo "$vod_data" | jq length)
-  echo "✅ Found $count $video_type VOD(s)."
-  sleep 1
+    response=$(curl -s -H "Client-ID: $CLIENT_ID" \
+                    -H "Authorization: Bearer $OAUTH_TOKEN" \
+                    "$api_url")
+
+    vod_data=$(echo "$response" | jq -c --arg type "$video_type" '[.data[] | . + {video_type: $type}]')
+    page_count=$(echo "$vod_data" | jq length)
+    type_count=$((type_count + page_count))
+
+    all_vods=$(jq -s 'add' <(echo "$all_vods") <(echo "$vod_data"))
+    echo "$vod_data" | jq -r '.[].url' >> ./config/vod_urls.txt
+
+    cursor=$(echo "$response" | jq -r '.pagination.cursor // empty')
+    [[ -z "$cursor" ]] && break
+    sleep 1
+  done
+  echo "✅ Found $type_count $video_type VOD(s)."
 
 done
 
@@ -168,21 +191,17 @@ download_vod() {
   local url="$5"
   local video_type="$6"
 
-  [[ -n "$FILTER_ID" && "$vod_id" != "$FILTER_ID" ]] && { echo "❌ Skipped (ID filter): $vod_id"; return; }
-  [[ -n "$FILTER_URL" && "$url" != "$FILTER_URL" ]] && { echo "❌ Skipped (URL filter): $url"; return; }
-  [[ -n "$FILTER_DATE" && "$upload_date" != "$FILTER_DATE"* ]] && { echo "❌ Skipped (Date filter): $upload_date"; return; }
+  [[ -n "$FILTER_ID" && "$vod_id" != "$FILTER_ID" ]] && return || true
+  [[ -n "$FILTER_URL" && "$url" != "$FILTER_URL" ]] && return || true
+  [[ -n "$FILTER_DATE" && "$upload_date" != "$FILTER_DATE"* ]] && return || true
   if [[ -n "$FILTER_CATEGORY" ]]; then
     if [[ "$category" == "Unknown" ]]; then
-      echo "⚠️  Warning: No game_name found for VOD $vod_id ($title)"
-      echo "❌ Skipped (Category filter): $category"
+      echo "⚠️  Warning: No game_name found for VOD $vod_id ($title), skipping."
       return
     fi
     category_normalized=$(echo "$category" | tr '[:upper:]' '[:lower:]')
     filter_normalized=$(echo "$FILTER_CATEGORY" | tr '[:upper:]' '[:lower:]')
-    if [[ "$category_normalized" != "$filter_normalized" ]]; then
-      echo "❌ Skipped (Category filter): $category"
-      return
-    fi
+    [[ "$category_normalized" != "$filter_normalized" ]] && return || true
   fi
 
   local clean_title
@@ -203,21 +222,33 @@ download_vod() {
 
   echo "⬇️  Downloading: $vod_id | $upload_date | $category | $title"
 
-  yt-dlp \
-    --cookies "$COOKIES_FILE" \
-    --write-info-json \
-    --write-description \
-    --write-thumbnail \
-    --write-all-thumbnails \
-    --no-mtime \
-    --windows-filenames \
-    --output "$folder/${clean_id}_${clean_title}.%(ext)s" \
-    "$url"
+  local attempt=1
+  while [ $attempt -le $MAX_RETRIES ]; do
+    if yt-dlp \
+      --cookies "$COOKIES_FILE" \
+      --write-info-json \
+      --write-description \
+      --write-thumbnail \
+      --write-all-thumbnails \
+      --no-mtime \
+      --windows-filenames \
+      --output "$folder/${clean_id}_${clean_title}.%(ext)s" \
+      "$url"; then
+      return 0
+    fi
+
+    echo "⚠️  Attempt $attempt/$MAX_RETRIES failed for VOD $vod_id. Retrying..."
+    attempt=$((attempt + 1))
+    sleep 3
+  done
+
+  echo "❌ Failed to download VOD $vod_id after $MAX_RETRIES attempts."
+  return 1
 }
 
 echo "🔍 Starting VOD download process..."
 matched=0
-jq -c '.[]' <<< "$vods" | while IFS= read -r vod; do
+while IFS= read -r vod; do
   vod_id=$(echo "$vod" | jq -r '.id')
   title=$(echo "$vod" | jq -r '.title')
   upload_date=$(echo "$vod" | jq -r '.created_at' | cut -dT -f1)
@@ -225,7 +256,9 @@ jq -c '.[]' <<< "$vods" | while IFS= read -r vod; do
   url=$(echo "$vod" | jq -r '.url')
   video_type=$(echo "$vod" | jq -r '.video_type')
 
-  download_vod "$vod_id" "$title" "$upload_date" "$category" "$url" "$video_type" && matched=$((matched+1))
-done
+  if download_vod "$vod_id" "$title" "$upload_date" "$category" "$url" "$video_type"; then
+    matched=$((matched+1))
+  fi
+done < <(jq -c '.[]' <<< "$vods")
 
 echo "✅ Processed $matched matching VOD(s)."

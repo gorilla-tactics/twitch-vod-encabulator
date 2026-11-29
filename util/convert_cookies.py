@@ -6,10 +6,12 @@
 
 import sys
 import json
-from datetime import datetime
+import os
 
-input_file = "../config/cookies.json"
-output_file = "../config/cookies.txt"
+script_dir = os.path.dirname(os.path.abspath(__file__))
+project_root = os.path.dirname(script_dir)
+input_file = os.path.join(project_root, "config", "cookies.json")
+output_file = os.path.join(project_root, "config", "cookies.txt")
 
 if sys.version_info[0] < 3:
     print("This script requires Python 3. Please upgrade your Python version.")

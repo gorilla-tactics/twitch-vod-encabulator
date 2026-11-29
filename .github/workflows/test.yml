@@ -1,0 +1,13 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck
+        run: shellcheck twitch_vod_backup.sh util/*.sh tests/*.sh
+      - name: Tests
+        run: for t in tests/*_test.sh; do "$t"; done

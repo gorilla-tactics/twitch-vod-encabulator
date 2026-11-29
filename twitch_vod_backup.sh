@@ -2,11 +2,11 @@
 set -euo pipefail
 # twitch_vod_backup.sh
 # Script to download Twitch VODs using yt-dlp
-# Dependencies: yt-dlp, jq, curl
+# Dependencies: yt-dlp, jq, curl, ffprobe (ffmpeg)
 # Usage: ./twitch_vod_backup.sh [--id VOD_ID] [--url URL] [--date YYYY-MM-DD] [--category NAME] [--type TYPE] [--dry-run]
 
 MAX_RETRIES=3
-REQUIRED_TOOLS=("yt-dlp" "jq" "curl" "bash")
+REQUIRED_TOOLS=("yt-dlp" "jq" "curl" "bash" "ffprobe")
 COOKIES_FILE=./config/cookies.txt
 
 # Optional filters
@@ -224,7 +224,9 @@ download_vod() {
 
   local attempt=1
   while [ $attempt -le $MAX_RETRIES ]; do
+    # A missing segment fails the attempt (and retries) instead of leaving a silent gap.
     if yt-dlp \
+      --abort-on-unavailable-fragments \
       --cookies "$COOKIES_FILE" \
       --write-info-json \
       --write-description \
@@ -234,6 +236,7 @@ download_vod() {
       --windows-filenames \
       --output "$folder/${clean_id}_${clean_title}.%(ext)s" \
       "$url"; then
+      util/check_duration.sh "$folder/${clean_id}_${clean_title}.info.json" || true
       return 0
     fi
 

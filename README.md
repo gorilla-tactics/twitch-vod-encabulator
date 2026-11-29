@@ -39,13 +39,14 @@ Ensure these are installed on your system (script will check also):
 
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 - [jq](https://github.com/jqlang/jq) (for parsing JSON)
+- [FFmpeg](https://ffmpeg.org/) (`ffprobe`, for the length check)
 - curl and bash (standard on most systems)
 - python3 (optional, for converting cookies)
 
 To install via [Homebrew](https://brew.sh/):
 
 ```bash
-brew install yt-dlp jq
+brew install yt-dlp jq ffmpeg
 ```
 
 ### 3. Export Your Cookies
@@ -138,6 +139,28 @@ Behavior notes:
 - Downloaded files are named using the VOD ID and a sanitized version of the title.
 - File and folder names are sanitized for Windows compatibility using `yt-dlp`’s `--windows-filenames` flag.
 - The script checks for already downloaded VODs and skips them unless updated.
+- A missing video segment fails the download attempt, which is then retried. yt-dlp's default is to skip it and leave a gap.
+
+## ✔️ Checking downloads
+
+Twitch publishes no checksum for a VOD, and yt-dlp joins its segments into a new MP4, so there is
+no upstream hash to compare. What can be checked without re-downloading is length: each download
+is compared with the duration Twitch reported in its `.info.json`. To check files already on disk:
+
+```bash
+util/check_duration.sh vods/*/*/*.info.json        # flags files more than 30 s short
+util/check_duration.sh -t 60 vods/archive/*/*.info.json
+```
+
+A file can run a few seconds longer than Twitch's figure; that is normal. To replace a short
+file, delete its folder and run the script again with `--id`.
+
+## 🧪 Development
+
+```bash
+git config core.hooksPath .githooks   # gitleaks, shellcheck and tests before each commit
+tests/check_duration_test.sh
+```
 
 ## 📁 Example Output
 
